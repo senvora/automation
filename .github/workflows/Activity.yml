@@ -1,4 +1,4 @@
-name: activity
+name: Activity
 
 on:
   workflow_dispatch:

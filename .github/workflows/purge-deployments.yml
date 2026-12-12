@@ -1,0 +1,35 @@
+name: Purge Cloudflare Deployments
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    name: Purge ${{ matrix.worker }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        worker:
+          - token
+          - live
+          - runntvapibysenvora
+          - indianproxy
+          - github-json-sync
+          - automation-trigger
+          - clearkeyconverter
+
+    steps:
+      - name: Purge old deployments
+        uses: thuva4/cloudflare-deploy-gc@v1
+        with:
+          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          service-type: workers
+          script-name: ${{ matrix.worker }}
+          keep: "1"
+          dry-run: "false"

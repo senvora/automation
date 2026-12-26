@@ -1,0 +1,370 @@
+name: Automation Guide Log
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automation-guide-log
+  cancel-in-progress: false
+
+jobs:
+  automation-guide-log:
+    name: Automation Guide Log
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      # ============================================================
+      # 1. CHECKOUT PRIVATE REPOSITORY
+      # ============================================================
+
+      - name: Checkout private repo
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ secrets.LIVE_REPO_NAME }}
+          ref: main
+          token: ${{ secrets.G_PAT }}
+          path: workspace
+          persist-credentials: true
+          fetch-depth: 0
+
+      # ============================================================
+      # 2. SETUP NODE.JS
+      # ============================================================
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: workspace/package-lock.json
+
+      # ============================================================
+      # 3. VALIDATE NODE PROJECT
+      # ============================================================
+
+      - name: Validate Node project
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "          NODE PROJECT CHECK"
+          echo "======================================"
+
+          echo "Node version:"
+          node --version
+
+          echo "NPM version:"
+          npm --version
+
+          if [ ! -f package.json ]; then
+            echo "::error::package.json not found."
+            exit 1
+          fi
+
+          if [ ! -f package-lock.json ]; then
+            echo "::error::package-lock.json not found."
+            exit 1
+          fi
+
+          echo ""
+          echo "Package information:"
+          npm pkg get name version dependencies
+
+          echo ""
+          echo "Node project validation completed."
+
+      # ============================================================
+      # 4. AUTOMATICALLY REPAIR PACKAGE LOCK
+      # ============================================================
+
+      - name: Synchronize package-lock.json
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "       PACKAGE LOCK SYNCHRONIZATION"
+          echo "======================================"
+
+          echo "Checking package.json and package-lock.json..."
+
+          npm install --package-lock-only --no-audit --no-fund
+
+          echo ""
+          echo "Checking lock file changes..."
+
+          git add package-lock.json
+
+          if git diff --cached --quiet -- package-lock.json; then
+
+            echo "package-lock.json is already synchronized."
+
+          else
+
+            echo "Package lock changes detected."
+
+            git diff --cached --stat
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            git commit -m "Synchronize npm package lock"
+
+            echo "Pushing updated package-lock.json..."
+
+            git push origin HEAD:main
+
+            echo "Package lock successfully updated in private repository."
+
+          fi
+
+      # ============================================================
+      # 5. INSTALL DEPENDENCIES
+      # ============================================================
+
+      - name: Install dependencies
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "       DEPENDENCY INSTALLATION"
+          echo "======================================"
+
+          echo "Installing dependencies using npm ci..."
+
+          npm ci --no-audit --no-fund
+
+          echo ""
+          echo "Installed dependency tree:"
+
+          npm ls --depth=0
+
+          echo ""
+          echo "Dependencies installed successfully."
+
+      # ============================================================
+      # 6. INITIALIZE WORKFLOW TIMESTAMP
+      # ============================================================
+
+      - name: Initialize
+        env:
+          GH_TOKEN: ${{ secrets.G_PAT }}
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          SCHEDULED_AT=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --jq '.created_at')
+
+          if [ -z "$SCHEDULED_AT" ] || [ "$SCHEDULED_AT" = "null" ]; then
+            echo "::error::Unable to retrieve workflow creation timestamp."
+            exit 1
+          fi
+
+          echo "SCHEDULED_AT=$SCHEDULED_AT" >> "$GITHUB_ENV"
+
+          echo "Workflow timestamp initialized: $SCHEDULED_AT"
+
+      # ============================================================
+      # 7. RUN FETCHER
+      # ============================================================
+
+      - name: Run Fetcher
+        id: fetcher
+        working-directory: workspace
+        env:
+          RUN_ALL: "false"
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "              FETCHER"
+          echo "======================================"
+
+          echo "Starting enabled extractors..."
+
+          node scripts/fetcher/index.js
+
+          echo "Fetcher completed successfully."
+
+      # ============================================================
+      # 8. RUN UPDATER
+      # ============================================================
+
+      - name: Run Updater
+        id: updater
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "              UPDATER"
+          echo "======================================"
+
+          node scripts/updater/index.js
+
+          echo "Updater completed successfully."
+
+      # ============================================================
+      # 9. RUN MERGE
+      # ============================================================
+
+      - name: Run Merge
+        id: merge
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "               MERGE"
+          echo "======================================"
+
+          node scripts/action/merge.js
+
+          echo "Merge completed successfully."
+
+      # ============================================================
+      # 10. RUN JSON CONVERSION
+      # ============================================================
+
+      - name: Run JSON Conversion
+        id: jsoncon
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "          JSON CONVERSION"
+          echo "======================================"
+
+          node scripts/action/jsoncon.js
+
+          echo "JSON conversion completed successfully."
+
+      # ============================================================
+      # 11. CLOUDFLARE KV SYNCHRONIZATION
+      # ============================================================
+
+      - name: Cloudflare Database Sync
+        id: cloudflare
+        working-directory: workspace
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_KV_CONFIG: ${{ secrets.CLOUDFLARE_KV_CONFIG }}
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "        CLOUDFLARE DATABASE"
+          echo "======================================"
+
+          node scripts/action/cloudflare.js
+
+          echo "Database synchronization completed."
+
+      # ============================================================
+      # 12. CHECK REPOSITORY CHANGES
+      # ============================================================
+
+      - name: Check Final Changes
+        id: commit-message
+        working-directory: workspace
+        run: |
+          set -euo pipefail
+
+          git add -A
+
+          CHANGED_COUNT=$(git diff --cached --name-only | wc -l | tr -d ' ')
+
+          if [[ "$CHANGED_COUNT" -eq 0 ]]; then
+
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "changed_count=0" >> "$GITHUB_OUTPUT"
+
+            echo "No repository changes detected."
+
+          else
+
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+
+            echo "message=Automated update" >> "$GITHUB_OUTPUT"
+
+            echo "changed_count=$CHANGED_COUNT" >> "$GITHUB_OUTPUT"
+
+            echo "Repository changes detected: $CHANGED_COUNT"
+
+            git diff --cached --stat
+
+          fi
+
+      # ============================================================
+      # 13. AUTOMATICALLY COMMIT AND PUSH CHANGES
+      # ============================================================
+
+      - name: Commit and push changes
+        if: steps.commit-message.outputs.changed == 'true'
+        id: auto-commit
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          repository: workspace
+          branch: main
+          file_pattern: .
+          commit_message: ${{ steps.commit-message.outputs.message }}
+          commit_user_name: senvora
+          commit_user_email: 192395417+senvora@users.noreply.github.com
+          commit_author: senvora <192395417+senvora@users.noreply.github.com>
+
+      # ============================================================
+      # 14. FINAL AUTOMATION SUMMARY
+      # ============================================================
+
+      - name: Automation Guide Log Summary
+        if: always()
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          echo "======================================"
+          echo "       AUTOMATION GUIDE LOG SUMMARY"
+          echo "======================================"
+
+          echo "Timezone: Asia/Kolkata"
+
+          echo "Scheduled at: ${SCHEDULED_AT:-Unavailable}"
+
+          echo "Fetcher status: ${{ steps.fetcher.outcome }}"
+          echo "Updater status: ${{ steps.updater.outcome }}"
+          echo "Merge status: ${{ steps.merge.outcome }}"
+          echo "JSON conversion status: ${{ steps.jsoncon.outcome }}"
+          echo "Cloudflare status: ${{ steps.cloudflare.outcome }}"
+
+          echo "Changes detected: ${{ steps.commit-message.outputs.changed }}"
+          echo "Changed files: ${{ steps.commit-message.outputs.changed_count }}"
+
+          echo "Commit created: ${{ steps.auto-commit.outputs.changes_detected }}"
+
+          echo "Workflow status: ${{ job.status }}"
+
+          echo "======================================"

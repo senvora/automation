@@ -1,0 +1,304 @@
+name: Automation Guide
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automation-guide
+  cancel-in-progress: false
+
+jobs:
+  automation-guide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      # ============================================================
+      # 1. CHECKOUT PRIVATE REPOSITORY
+      # ============================================================
+
+      - name: Checkout private repo
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ secrets.LIVE_REPO_NAME }}
+          ref: main
+          token: ${{ secrets.G_PAT }}
+          path: workspace
+          persist-credentials: true
+          fetch-depth: 0
+
+      # ============================================================
+      # 2. SETUP NODE.JS
+      # ============================================================
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: workspace/package-lock.json
+
+      # ============================================================
+      # 3. VALIDATE NODE PROJECT
+      # ============================================================
+
+      - name: Validate Node project
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "          NODE PROJECT CHECK"
+          echo "======================================"
+
+          node --version
+          npm --version
+
+          if [ ! -f package.json ]; then
+            echo "::error::package.json not found."
+            exit 1
+          fi
+
+          if [ ! -f package-lock.json ]; then
+            echo "::error::package-lock.json not found."
+            exit 1
+          fi
+
+          npm pkg get name version dependencies
+
+      # ============================================================
+      # 4. SYNCHRONIZE PACKAGE LOCK
+      # ============================================================
+
+      - name: Synchronize package-lock.json
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "       PACKAGE LOCK SYNCHRONIZATION"
+          echo "======================================"
+
+          npm install --package-lock-only --no-audit --no-fund
+
+          git add package-lock.json
+
+          if git diff --cached --quiet -- package-lock.json; then
+
+            echo "package-lock.json is already synchronized."
+
+          else
+
+            echo "Package lock changes detected."
+
+            git diff --cached --stat
+
+            git config user.name "github-actions[bot]"
+
+            git config user.email \
+              "41898282+github-actions[bot]@users.noreply.github.com"
+
+            git commit -m "Synchronize npm package lock"
+
+            echo "Pushing updated package-lock.json..."
+
+            git push origin HEAD:main
+
+            echo "Package lock successfully synchronized."
+
+          fi
+
+      # ============================================================
+      # 5. INSTALL DEPENDENCIES
+      # ============================================================
+
+      - name: Install dependencies
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "Installing dependencies..."
+
+          npm ci --no-audit --no-fund
+
+          echo "Dependencies installed successfully."
+
+      # ============================================================
+      # 6. INITIALIZE SCHEDULED TIMESTAMP
+      # ============================================================
+
+      - name: Initialize
+        env:
+          GH_TOKEN: ${{ secrets.G_PAT }}
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          SCHEDULED_AT=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --jq '.created_at')
+
+          if [ -z "$SCHEDULED_AT" ] || [ "$SCHEDULED_AT" = "null" ]; then
+            echo "::error::Unable to retrieve workflow creation timestamp."
+            exit 1
+          fi
+
+          echo "SCHEDULED_AT=$SCHEDULED_AT" >> "$GITHUB_ENV"
+
+          echo "Scheduled timestamp: $SCHEDULED_AT"
+
+      # ============================================================
+      # 7. RUN COMPLETE AUTOMATION PIPELINE
+      # ============================================================
+
+      - name: Run Automation
+        id: automation
+        working-directory: workspace
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "       AUTOMATION PIPELINE"
+          echo "======================================"
+
+          echo "Running Fetcher..."
+
+          node scripts/fetcher/index.js > /dev/null 2>&1
+
+          echo "Fetcher completed."
+
+          echo "Running Updater..."
+
+          node scripts/updater/index.js > /dev/null 2>&1
+
+          echo "Updater completed."
+
+          echo "Running Merge..."
+
+          node scripts/action/merge.js > /dev/null 2>&1
+
+          echo "Merge completed."
+
+          echo "Running JSON Conversion..."
+
+          node scripts/action/jsoncon.js > /dev/null 2>&1
+
+          echo "JSON conversion completed."
+
+          echo "Automation completed successfully."
+
+      # ============================================================
+      # 8. SYNCHRONIZE DATABASE WITH CLOUDFLARE KV
+      # ============================================================
+
+      - name: Cloudflare Database Sync
+        id: cloudflare
+        working-directory: workspace
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_KV_CONFIG: ${{ secrets.CLOUDFLARE_KV_CONFIG }}
+          TZ: Asia/Kolkata
+        run: |
+          set -euo pipefail
+
+          node scripts/action/cloudflare.js > /dev/null 2>&1
+
+          echo "Cloudflare database synchronization completed."
+
+      # ============================================================
+      # 9. CHECK REPOSITORY CHANGES
+      # ============================================================
+
+      - name: Check repository changes
+        id: changes
+        working-directory: workspace
+        run: |
+          set -euo pipefail
+
+          git add -A
+
+          if git diff --cached --quiet; then
+
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "changed_count=0" >> "$GITHUB_OUTPUT"
+
+            echo "No repository changes detected."
+
+          else
+
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+
+            CHANGED_COUNT=$(git diff --cached --name-only | wc -l | tr -d ' ')
+
+            echo "changed_count=$CHANGED_COUNT" >> "$GITHUB_OUTPUT"
+
+            echo "Changed files: $CHANGED_COUNT"
+
+            git diff --cached --stat
+
+          fi
+
+      # ============================================================
+      # 10. COMMIT AND PUSH ALL CHANGES
+      # ============================================================
+
+      - name: Commit & push EPG
+        id: auto-commit
+        if: steps.changes.outputs.changed == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          repository: workspace
+          branch: main
+          file_pattern: .
+          commit_message: Automated update
+          commit_user_name: senvora
+          commit_user_email: 192395417+senvora@users.noreply.github.com
+          commit_author: senvora <192395417+senvora@users.noreply.github.com>
+
+          before_push_hook: |
+            git fetch origin main
+            git rebase origin/main
+
+      # ============================================================
+      # 11. FINAL AUTOMATION SUMMARY
+      # ============================================================
+
+      - name: Automation Guide Summary
+        if: always()
+        env:
+          TZ: Asia/Kolkata
+        run: |
+          echo "======================================"
+          echo "          AUTOMATION GUIDE"
+          echo "======================================"
+
+          echo "Timezone: Asia/Kolkata"
+
+          echo "Scheduled at: ${SCHEDULED_AT:-Unavailable}"
+
+          echo "Automation status: ${{ steps.automation.outcome }}"
+
+          echo "Cloudflare status: ${{ steps.cloudflare.outcome }}"
+
+          echo "Changes detected: ${{ steps.changes.outputs.changed }}"
+
+          echo "Changed files: ${{ steps.changes.outputs.changed_count }}"
+
+          echo "Commit status: ${{ steps.auto-commit.outcome }}"
+
+          echo "Workflow status: ${{ job.status }}"
+
+          echo "======================================"

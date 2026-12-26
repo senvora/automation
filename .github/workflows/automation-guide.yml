@@ -53,24 +53,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "          NODE PROJECT CHECK"
-          echo "======================================"
+          test -f package.json || exit 1
+          test -f package-lock.json || exit 1
 
-          node --version
-          npm --version
-
-          if [ ! -f package.json ]; then
-            echo "::error::package.json not found."
-            exit 1
-          fi
-
-          if [ ! -f package-lock.json ]; then
-            echo "::error::package-lock.json not found."
-            exit 1
-          fi
-
-          npm pkg get name version dependencies
+          npm pkg get name version dependencies \
+            > /dev/null 2>&1
 
       # ============================================================
       # 4. SYNCHRONIZE PACKAGE LOCK
@@ -83,38 +70,25 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "       PACKAGE LOCK SYNCHRONIZATION"
-          echo "======================================"
-
-          npm install --package-lock-only --no-audit --no-fund
+          npm install --package-lock-only --no-audit --no-fund \
+            > /dev/null 2>&1
 
           git add package-lock.json
 
           if git diff --cached --quiet -- package-lock.json; then
-
-            echo "package-lock.json is already synchronized."
-
-          else
-
-            echo "Package lock changes detected."
-
-            git diff --cached --stat
-
-            git config user.name "github-actions[bot]"
-
-            git config user.email \
-              "41898282+github-actions[bot]@users.noreply.github.com"
-
-            git commit -m "Synchronize npm package lock"
-
-            echo "Pushing updated package-lock.json..."
-
-            git push origin HEAD:main
-
-            echo "Package lock successfully synchronized."
-
+            exit 0
           fi
+
+          git config user.name "github-actions[bot]"
+
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git commit -m "Synchronize npm package lock" \
+            > /dev/null 2>&1
+
+          git push origin HEAD:main \
+            > /dev/null 2>&1
 
       # ============================================================
       # 5. INSTALL DEPENDENCIES
@@ -127,11 +101,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Installing dependencies..."
-
-          npm ci --no-audit --no-fund
-
-          echo "Dependencies installed successfully."
+          npm ci --no-audit --no-fund \
+            > /dev/null 2>&1
 
       # ============================================================
       # 6. INITIALIZE SCHEDULED TIMESTAMP
@@ -146,16 +117,13 @@ jobs:
 
           SCHEDULED_AT=$(gh api \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --jq '.created_at')
+            --jq '.created_at' 2>/dev/null)
 
           if [ -z "$SCHEDULED_AT" ] || [ "$SCHEDULED_AT" = "null" ]; then
-            echo "::error::Unable to retrieve workflow creation timestamp."
             exit 1
           fi
 
           echo "SCHEDULED_AT=$SCHEDULED_AT" >> "$GITHUB_ENV"
-
-          echo "Scheduled timestamp: $SCHEDULED_AT"
 
       # ============================================================
       # 7. RUN COMPLETE AUTOMATION PIPELINE
@@ -169,35 +137,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "       AUTOMATION PIPELINE"
-          echo "======================================"
+          node scripts/fetcher/index.js \
+            > /dev/null 2>&1
 
-          echo "Running Fetcher..."
+          node scripts/updater/index.js \
+            > /dev/null 2>&1
 
-          node scripts/fetcher/index.js > /dev/null 2>&1
+          node scripts/action/merge.js \
+            > /dev/null 2>&1
 
-          echo "Fetcher completed."
-
-          echo "Running Updater..."
-
-          node scripts/updater/index.js > /dev/null 2>&1
-
-          echo "Updater completed."
-
-          echo "Running Merge..."
-
-          node scripts/action/merge.js > /dev/null 2>&1
-
-          echo "Merge completed."
-
-          echo "Running JSON Conversion..."
-
-          node scripts/action/jsoncon.js > /dev/null 2>&1
-
-          echo "JSON conversion completed."
-
-          echo "Automation completed successfully."
+          node scripts/action/jsoncon.js \
+            > /dev/null 2>&1
 
       # ============================================================
       # 8. SYNCHRONIZE DATABASE WITH CLOUDFLARE KV
@@ -214,9 +164,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          node scripts/action/cloudflare.js > /dev/null 2>&1
-
-          echo "Cloudflare database synchronization completed."
+          node scripts/action/cloudflare.js \
+            > /dev/null 2>&1
 
       # ============================================================
       # 9. CHECK REPOSITORY CHANGES
@@ -235,8 +184,6 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "changed_count=0" >> "$GITHUB_OUTPUT"
 
-            echo "No repository changes detected."
-
           else
 
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -244,10 +191,6 @@ jobs:
             CHANGED_COUNT=$(git diff --cached --name-only | wc -l | tr -d ' ')
 
             echo "changed_count=$CHANGED_COUNT" >> "$GITHUB_OUTPUT"
-
-            echo "Changed files: $CHANGED_COUNT"
-
-            git diff --cached --stat
 
           fi
 
@@ -269,8 +212,8 @@ jobs:
           commit_author: senvora <192395417+senvora@users.noreply.github.com>
 
           before_push_hook: |
-            git fetch origin main
-            git rebase origin/main
+            git fetch origin main > /dev/null 2>&1
+            git rebase origin/main > /dev/null 2>&1
 
       # ============================================================
       # 11. FINAL AUTOMATION SUMMARY
